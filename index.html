@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spreads — Live</title>
+<style>
+  :root{--bg:#0b0e13;--card:#141a22;--line:#232c38;--text:#e8edf3;--muted:#8b98a9;
+        --green:#2fbf71;--red:#e5534b;--blue:#4c9aff;--violet:#a371f7}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Segoe UI,sans-serif;
+       font-variant-numeric:tabular-nums}
+  main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+  header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  h1{font-size:22px;margin:0}
+  .sub{color:var(--muted);font-size:13px;margin-top:4px}
+  button{background:var(--card);color:var(--text);border:1px solid var(--line);
+         border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+  .totals{display:flex;gap:24px;flex-wrap:wrap;background:var(--card);
+          border:1px solid var(--line);border-radius:14px;padding:16px;margin:16px 0}
+  .totals .big{font-size:28px;font-weight:650}
+  .totals .lab{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+        padding:16px;margin:12px 0}
+  .row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  .sym{font-weight:700;font-size:17px;color:var(--blue);background:none;border:none;
+       padding:0;cursor:pointer;text-align:left}
+  .sym:hover{text-decoration:underline}
+  .label{color:var(--muted);font-size:13px}
+  .gain{font-weight:650;font-size:17px;text-align:right}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+  .bar{height:8px;background:#1d2530;border-radius:99px;margin:12px 0 6px;overflow:hidden}
+  .fill{height:100%;border-radius:99px;background:var(--green);transition:width .6s}
+  .fill.neg{background:var(--red)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 16px;margin-top:10px}
+  .grid .lab{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  .legs{color:var(--muted);font-size:13px;margin-top:10px}
+  svg.payoff{width:100%;height:110px;margin-top:10px}
+  footer{color:var(--muted);font-size:12px;margin-top:24px}
+  dialog{background:var(--card);color:var(--text);border:1px solid var(--line);
+         border-radius:16px;max-width:min(680px,94vw);width:680px;padding:18px}
+  dialog::backdrop{background:rgba(0,0,0,.6)}
+  .ranges{display:flex;gap:6px;margin:10px 0}
+  .ranges button[aria-pressed="true"]{background:var(--blue);color:#fff;border-color:var(--blue)}
+  svg.chart{width:100%;height:260px}
+  .levels{color:var(--muted);font-size:13px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Spreads</h1>
+      <div class="sub" id="updated">Loading…</div>
+    </div>
+    <button id="refresh" type="button">Refresh</button>
+  </header>
+  <section class="totals" id="totals"></section>
+  <section id="trades"></section>
+  <footer>Delayed quotes (~15 min) fetched from Yahoo Finance by a scheduled
+  GitHub Actions job every 15 minutes during market hours. Tap a symbol for
+  its quote and chart. Not investment advice.</footer>
+</main>
+
+<dialog id="sheet">
+  <div class="row">
+    <div><span class="sym" id="sheet-sym" style="cursor:default"></span>
+      <span class="label" id="sheet-label"></span></div>
+    <button id="sheet-close" type="button">Close</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="gain" id="sheet-price" style="text-align:left"></div>
+    <div id="sheet-change"></div>
+  </div>
+  <div class="ranges" id="ranges"></div>
+  <svg class="chart" id="chart" viewBox="0 0 640 260" preserveAspectRatio="none"></svg>
+  <div class="grid" id="sheet-stats"></div>
+  <div class="levels" id="sheet-levels"></div>
+</dialog>
+
+<script>
+"use strict";
+let DATA = null, sheetTrade = null, sheetRange = "1d";
+const $ = id => document.getElementById(id);
+const fmt$ = v => (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US",
+  {minimumFractionDigits: 0, maximumFractionDigits: 0});
+const fmt2 = v => v == null ? "—" : Number(v).toFixed(2);
+const cls = v => v >= 0 ? "pos" : "neg";
+const sign = v => (v >= 0 ? "+" : "") + v;
+
+function payoffSVG(t) {
+  const strikes = t.legs.map(l => l.strike);
+  const lo = Math.min(...strikes, t.spot || 1e9), hi = Math.max(...strikes, t.spot || 0);
+  const pad = (hi - lo) * 0.35 || 5, x0 = lo - pad, x1 = hi + pad;
+  const payoff = s => t.contracts * 100 * (t.entry_cash +
+    t.legs.reduce((a, l) => a + l.side * l.qty *
+      (l.type === "C" ? Math.max(0, s - l.strike) : Math.max(0, l.strike - s)), 0));
+  const pts = [];
+  for (let i = 0; i <= 80; i++) { const s = x0 + (x1 - x0) * i / 80; pts.push([s, payoff(s)]); }
+  const ys = pts.map(p => p[1]), y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys);
+  const X = s => 8 + (s - x0) / (x1 - x0) * 624;
+  const Y = v => 100 - (v - y0) / ((y1 - y0) || 1) * 92;
+  const line = pts.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ");
+  const spot = t.spot ? `<line x1="${X(t.spot)}" y1="4" x2="${X(t.spot)}" y2="104"
+      stroke="#4c9aff" stroke-dasharray="3 3"/><text x="${X(t.spot) + 4}" y="14"
+      fill="#4c9aff" font-size="11">spot ${fmt2(t.spot)}</text>` : "";
+  const be = `<line x1="${X(t.breakeven)}" y1="4" x2="${X(t.breakeven)}" y2="104"
+      stroke="#8b98a9" stroke-dasharray="2 4"/><text x="${X(t.breakeven) + 4}" y="104"
+      fill="#8b98a9" font-size="11">BE ${fmt2(t.breakeven)}</text>`;
+  return `<svg class="payoff" viewBox="0 0 640 110" preserveAspectRatio="none">
+    <line x1="8" y1="${Y(0)}" x2="632" y2="${Y(0)}" stroke="#232c38"/>
+    <polyline points="${line}" fill="none" stroke="#2fbf71" stroke-width="2"/>
+    ${spot}${be}</svg>`;
+}
+
+function render() {
+  const d = DATA, when = new Date(d.updated_at);
+  $("updated").textContent = "Updated " + when.toLocaleString("en-US",
+    {month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+     timeZoneName: "short"}) + " · delayed ~15 min";
+  $("totals").innerHTML = `
+    <div><div class="lab">Total gain</div>
+      <div class="big ${cls(d.totals.gain_dollars)}">${sign(fmt$(d.totals.gain_dollars))}</div></div>
+    <div><div class="lab">Trades</div><div class="big">${d.totals.count}</div></div>
+    <div><div class="lab">Max risk</div><div class="big">${fmt$(d.totals.max_risk)}</div></div>`;
+  $("trades").innerHTML = d.trades.map((t, i) => {
+    const cushion = t.spot ? (t.spot / t.breakeven - 1) * 100 : null;
+    const pct = Math.max(-100, Math.min(100, t.gain_pct || 0));
+    return `<article class="card">
+      <div class="row">
+        <div><button class="sym" data-trade="${i}" type="button">${t.underlying}</button>
+          <span class="label">${t.label.replace(t.underlying + " ", "")} ×${t.contracts}</span></div>
+        <div class="gain ${cls(t.gain_dollars)}">${sign(fmt$(t.gain_dollars))}
+          <span class="label">${sign(t.gain_pct)}%</span></div>
+      </div>
+      <div class="bar"><div class="fill ${t.gain_pct < 0 ? "neg" : ""}"
+        style="width:${Math.abs(pct)}%"></div></div>
+      <div class="grid">
+        <div><div class="lab">Spot</div>${fmt2(t.spot)}</div>
+        <div><div class="lab">Mark / ${t.entry_label}</div>${fmt2(t.mark)} / ${fmt2(Math.abs(t.entry_cash))}</div>
+        <div><div class="lab">Breakeven</div>${fmt2(t.breakeven)}${cushion != null ?
+          ` <span class="label">(${sign(cushion.toFixed(1))}%)</span>` : ""}</div>
+        <div><div class="lab">Max loss</div>${fmt$(t.max_loss)}</div>
+        <div><div class="lab">Expires</div>${t.expiration}</div>
+      </div>
+      ${payoffSVG(t)}
+      <div class="legs">${t.legs.map(l =>
+        `${l.side < 0 ? "short" : "long"} ${l.qty > 1 ? l.qty + "× " : ""}${l.strike}${l.type}
+         ${fmt2(l.bid)}/${fmt2(l.ask)}`).join(" · ")}</div>
+      <div class="legs">Stops: ${t.stops}</div>
+    </article>`;
+  }).join("");
+  document.querySelectorAll(".sym[data-trade]").forEach(b =>
+    b.addEventListener("click", () => openSheet(DATA.trades[+b.dataset.trade])));
+}
+
+function drawChart() {
+  const t = sheetTrade, book = (DATA.charts || {})[t.underlying] || {};
+  const series = book[sheetRange], svg = $("chart");
+  if (!series || !series.points.length) {
+    svg.innerHTML = `<text x="16" y="40" fill="#8b98a9">No chart data in this snapshot.</text>`;
+    return;
+  }
+  const pts = series.points;
+  const levels = [
+    {v: t.breakeven, lab: "BE " + fmt2(t.breakeven), color: "#8b98a9"},
+    ...t.legs.map(l => ({v: l.strike, lab: l.strike + l.type, color: "#3d4a5c"}))];
+  let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const X = i => 8 + i / (pts.length - 1 || 1) * 624;
+  const Y = v => 248 - (v - lo) / (hi - lo) * 236;
+  const line = pts.map((p, i) => X(i).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ");
+  const up = pts[pts.length - 1][1] >= pts[0][1];
+  const levelLines = levels.filter(l => l.v >= lo && l.v <= hi).map(l =>
+    `<line x1="8" y1="${Y(l.v)}" x2="632" y2="${Y(l.v)}" stroke="${l.color}"
+       stroke-dasharray="3 4"/><text x="12" y="${Y(l.v) - 4}" fill="${l.color}"
+       font-size="11">${l.lab}</text>`).join("");
+  const prev = series.prev_close && series.prev_close >= lo && series.prev_close <= hi
+    ? `<line x1="8" y1="${Y(series.prev_close)}" x2="632" y2="${Y(series.prev_close)}"
+         stroke="#4c9aff" stroke-dasharray="2 5"/><text x="540" y="${Y(series.prev_close) - 4}"
+         fill="#4c9aff" font-size="11">prev close ${fmt2(series.prev_close)}</text>` : "";
+  svg.innerHTML = `${levelLines}${prev}
+    <polyline points="${line}" fill="none" stroke="${up ? "#2fbf71" : "#e5534b"}"
+      stroke-width="2"/>`;
+  $("sheet-levels").textContent = "Levels: breakeven " + fmt2(t.breakeven) +
+    " · strikes " + t.legs.map(l => l.strike + l.type).join(", ") +
+    " · stops: " + t.stops;
+}
+
+function openSheet(t) {
+  sheetTrade = t; sheetRange = "1d";
+  const q = ((DATA.charts || {})[t.underlying] || {}).quote || {};
+  $("sheet-sym").textContent = t.underlying;
+  $("sheet-label").textContent = t.label.replace(t.underlying + " ", "");
+  $("sheet-price").textContent = fmt2(q.price ?? t.spot);
+  $("sheet-change").innerHTML = q.change != null
+    ? `<span class="${cls(q.change)}">${sign(fmt2(q.change))}
+       (${sign(fmt2(q.change_pct))}%) today</span>` : "";
+  $("sheet-stats").innerHTML = [["Open", q.open], ["High", q.high],
+    ["Low", q.low], ["Prev close", q.prev_close]].map(([k, v]) =>
+    `<div><div class="lab">${k}</div>${fmt2(v)}</div>`).join("");
+  $("ranges").innerHTML = [["1d", "1D"], ["5d", "5D"], ["1mo", "1M"], ["3mo", "3M"]]
+    .map(([r, lab]) => `<button type="button" data-range="${r}"
+      aria-pressed="${r === sheetRange}">${lab}</button>`).join("");
+  document.querySelectorAll("#ranges button").forEach(b =>
+    b.addEventListener("click", () => {
+      sheetRange = b.dataset.range;
+      document.querySelectorAll("#ranges button").forEach(x =>
+        x.setAttribute("aria-pressed", x.dataset.range === sheetRange));
+      drawChart();
+    }));
+  drawChart();
+  $("sheet").showModal();
+}
+
+async function load() {
+  try {
+    const r = await fetch("data.json?t=" + Date.now(), {cache: "no-store"});
+    DATA = await r.json();
+    render();
+  } catch (e) {
+    $("updated").textContent = "Could not load data.json — try Refresh.";
+  }
+}
+$("refresh").addEventListener("click", load);
+$("sheet-close").addEventListener("click", () => $("sheet").close());
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
