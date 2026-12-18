@@ -26,10 +26,12 @@ header{display:flex;align-items:flex-start;justify-content:space-between;gap:16p
 color:var(--text);padding:8px 16px;font:inherit;font-size:14px;font-weight:500;cursor:pointer}
 .refresh:disabled{opacity:.5}
 /* odometer */
-.roll{display:inline-flex;overflow:hidden;vertical-align:bottom}
-.roll .col{display:inline-block;width:1ch;height:1em;overflow:hidden}
-.roll .strip{display:flex;flex-direction:column;transition:transform .4s var(--spring)}
-.roll .strip span{height:1em;line-height:1em;text-align:center}
+.roll{display:inline-flex;align-items:flex-start;overflow:hidden;
+vertical-align:-.12em;line-height:1;height:1em}
+.roll .col{display:block;flex:0 0 1ch;width:1ch;height:1em;overflow:hidden}
+.roll .strip{display:flex;flex-direction:column;will-change:transform;
+transition:transform .45s var(--spring)}
+.roll .strip span{flex:0 0 1em;height:1em;line-height:1;text-align:center;display:block}
 /* cards */
 .cards{display:flex;flex-direction:column;gap:12px}
 .card{position:relative;border:1px solid var(--border);background:var(--surface);
